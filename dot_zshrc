@@ -46,6 +46,9 @@ export HISTSIZE=20000
 export SAVEHIST=20000
 export EDITOR=vim
 export LESS='-R'
+if [[ "$OSTYPE" == darwin* ]]; then
+  export SSH_AUTH_SOCK=${HOME}/Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock
+fi
 if command -v src-hilite-lesspipe.sh >/dev/null 2>&1; then
   export LESSOPEN='|src-hilite-lesspipe.sh %s'
 else
@@ -53,7 +56,7 @@ else
 fi
 
 if [ -d "${HOME}/.rd/bin" ]; then
-  export DOCKER_HOST=unix://$HOME/.rd/docker.sock
+  export DOCKER_HOST=unix://${HOME}/.rd/docker.sock
 fi
 
 path=(

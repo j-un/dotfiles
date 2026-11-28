@@ -6,6 +6,14 @@
         "command": "rtk hook cursor",
         "matcher": "Shell"
       }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "./hooks/block-terraform-apply.py",
+        "matcher": "[Tt]erraform",
+        "failClosed": true,
+        "timeout": 10
+      }
     ]
   }
 }

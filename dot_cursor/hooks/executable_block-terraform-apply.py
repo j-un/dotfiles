@@ -755,11 +755,41 @@ def invokes(command):
     return script_invokes(command, 0)
 
 
+def command_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return " ".join(str(part) for part in value)
+    return None
+
+
+def shell_command(data):
+    """The command the shell tool will run, or None if that field is unusable.
+
+    Cursor beforeShellExecution puts it at the top level. Grok PreToolUse puts
+    it on tool_input.command, and also sends the camelCase toolInput alias.
+    """
+    for key in ("tool_input", "toolInput"):
+        tool_input = data.get(key)
+        if isinstance(tool_input, dict):
+            return command_text(tool_input.get("command"))
+    if "command" in data:
+        return command_text(data.get("command"))
+    return ""
+
+
+def input_truncated(data):
+    return data.get("toolInputTruncated") is True or data.get("tool_input_truncated") is True
+
+
 def emit(permission, message=False):
-    payload = {"permission": permission}
+    # permission is Cursor's beforeShellExecution field. decision and reason
+    # are what a Grok hook file reads. One reply satisfies both.
+    payload = {"permission": permission, "decision": permission}
     if message:
         payload["user_message"] = USER_MESSAGE
         payload["agent_message"] = AGENT_MESSAGE
+        payload["reason"] = AGENT_MESSAGE
     sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
@@ -768,12 +798,18 @@ def main():
     try:
         raw = sys.stdin.read()
         data = json.loads(raw) if raw.strip() else {}
+        if not isinstance(data, dict):
+            raise ValueError("hook input must be an object")
     except Exception:
         emit("deny", message=True)
         return
-    command = data.get("command", "")
-    if not isinstance(command, str):
-        command = " ".join(str(part) for part in command)
+    if input_truncated(data):
+        emit("deny", message=True)
+        return
+    command = shell_command(data)
+    if command is None:
+        emit("deny", message=True)
+        return
     try:
         blocked = invokes(command)
     except Exception:
@@ -874,6 +910,65 @@ ALLOW_CASES = [
 ]
 
 
+IO_CASES = [
+    ({"command": "terraform apply"}, "deny"),
+    ({"command": "terraform plan"}, "allow"),
+    (
+        {
+            "toolName": "run_terminal_command",
+            "toolInput": {"command": "terraform apply"},
+            "tool_input": {"command": "terraform apply"},
+        },
+        "deny",
+    ),
+    (
+        {
+            "toolInput": {"command": "terraform plan"},
+            "tool_input": {"command": "terraform plan"},
+        },
+        "allow",
+    ),
+    ({"tool_input": {"command": "echo terraform apply"}}, "allow"),
+    ({"toolInput": {"command": "terraform plan"}, "toolInputTruncated": True}, "deny"),
+    ({"tool_input": {"command": "ls"}, "tool_input_truncated": True}, "deny"),
+    ({"toolInput": {"command": ["terraform", "apply"]}}, "deny"),
+    ({"tool_input": {"command": 1}}, "deny"),
+]
+
+
+def run_io_tests():
+    import subprocess
+
+    script = __file__
+    failed = 0
+    cases = list(IO_CASES) + [("not-json", "deny")]
+    for payload, expect in cases:
+        raw = payload if isinstance(payload, str) else json.dumps(payload)
+        proc = subprocess.run(
+            [sys.executable, script],
+            input=raw,
+            text=True,
+            capture_output=True,
+        )
+        try:
+            got = json.loads(proc.stdout)
+        except Exception:
+            failed += 1
+            sys.stderr.write("FAIL unreadable: %r %r\n" % (payload, proc.stdout))
+            continue
+        if got.get("permission") != expect or got.get("decision") != expect:
+            failed += 1
+            sys.stderr.write("FAIL %s: %r -> %r\n" % (expect, payload, got))
+            continue
+        if expect == "deny" and not got.get("reason"):
+            failed += 1
+            sys.stderr.write("FAIL deny missing reason: %r\n" % payload)
+        if expect == "allow" and ("reason" in got or "user_message" in got):
+            failed += 1
+            sys.stderr.write("FAIL allow carried a message: %r\n" % got)
+    return failed
+
+
 def run_tests():
     failed = 0
     for command in DENY_CASES:
@@ -884,10 +979,13 @@ def run_tests():
         if invokes(command):
             failed += 1
             sys.stderr.write("FAIL expected allow: %r\n" % command)
+    failed += run_io_tests()
     if failed:
         sys.stderr.write("%d failed\n" % failed)
         return 1
-    sys.stderr.write("ok %d cases\n" % (len(DENY_CASES) + len(ALLOW_CASES)))
+    sys.stderr.write(
+        "ok %d cases\n" % (len(DENY_CASES) + len(ALLOW_CASES) + len(IO_CASES) + 1)
+    )
     return 0
 
 
